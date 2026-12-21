@@ -3,11 +3,14 @@
 SCRIPT_OPTION=$(bashio::config 'script' 'run.sh')
 TIMEOUT=$(bashio::config 'timeout' '60')
 TITLE=$(bashio::config 'title' 'Script Runner')
+NOTIFY_SERVICE=$(bashio::config 'notify_service' 'persistent_notification.create')
+NOTIFY_DATA=$(bashio::config 'notify_data' '')
 
 NOTIFICATION_ID="script_runner"
 MAX_MESSAGE_LENGTH=4000
 OUTPUT_FILE=""
 SHUTDOWN_REQUESTED=0
+NOTIFY_DATA_JSON=""
 
 cleanup() {
     local exit_code=$?
@@ -84,10 +87,27 @@ resolve_script() {
     printf '%s' "${candidate}"
 }
 
+validate_notify_service() {
+    if [[ "${NOTIFY_SERVICE}" =~ ^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$ ]]; then
+        return 0
+    fi
+    bashio::log.error "Invalid notify_service '${NOTIFY_SERVICE}': expected <domain>.<service> using letters, digits or underscores. Skipping notification."
+    return 1
+}
+
 if ! SCRIPT_FILE=$(resolve_script "${SCRIPT_OPTION}"); then
     bashio::log.error "Invalid script configuration. Exiting."
     shutdown_container "invalid configuration" || true
     exit 1
+fi
+
+if [[ -n "${NOTIFY_DATA}" ]]; then
+    if NOTIFY_DATA_JSON=$(jq -ce 'if type == "object" then . else error("not an object") end' <<<"${NOTIFY_DATA}" 2>/dev/null) && [[ -n "${NOTIFY_DATA_JSON}" ]]; then
+        bashio::log.info "Using notify_data for non-persistent notifications."
+    else
+        NOTIFY_DATA_JSON=""
+        bashio::log.error "Invalid notify_data: expected a JSON object. Ignoring notify_data."
+    fi
 fi
 
 run_script() {
@@ -124,7 +144,7 @@ run_script() {
     trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
 
     if [[ -z "${trimmed}" ]]; then
-        bashio::log.info "Script produced no stdout; removing notification."
+        bashio::log.info "Script produced no stdout."
         dismiss_notification
         return 0
     fi
@@ -159,30 +179,69 @@ run_script() {
     send_notification "${title}" "${body}"
 }
 
+service_url() {
+    local domain="${NOTIFY_SERVICE%%.*}"
+    local service="${NOTIFY_SERVICE#*.}"
+    printf 'http://supervisor/core/api/services/%s/%s' "${domain}" "${service}"
+}
+
 send_notification() {
     local title="$1"
     local message="$2"
-    local payload
+    local payload url
 
-    if ! payload=$(jq -n --arg id "${NOTIFICATION_ID}" --arg title "${title}" --arg message "${message}" \
-        '{notification_id: $id, title: $title, message: $message}'); then
-        bashio::log.error "Failed to build notification payload."
+    if ! validate_notify_service; then
         return 0
     fi
 
+    url=$(service_url)
+
+    if [[ "${NOTIFY_SERVICE}" == "persistent_notification.create" ]]; then
+        if ! payload=$(jq -n --arg id "${NOTIFICATION_ID}" --arg title "${title}" --arg message "${message}" \
+            '{notification_id: $id, title: $title, message: $message}'); then
+            bashio::log.error "Failed to build notification payload."
+            return 0
+        fi
+    elif [[ -n "${NOTIFY_DATA_JSON}" ]]; then
+        if ! payload=$(jq -n --arg title "${title}" --arg message "${message}" --argjson data "${NOTIFY_DATA_JSON}" \
+            '{title: $title, message: $message, data: $data}'); then
+            bashio::log.error "Failed to build notification payload."
+            return 0
+        fi
+    else
+        if ! payload=$(jq -n --arg title "${title}" --arg message "${message}" \
+            '{title: $title, message: $message}'); then
+            bashio::log.error "Failed to build notification payload."
+            return 0
+        fi
+    fi
+
     if curl -fsS --max-time 15 -X POST \
-        "http://supervisor/core/api/services/persistent_notification/create" \
+        "${url}" \
         -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
         -H "Content-Type: application/json" \
         -d "${payload}" >/dev/null; then
-        bashio::log.info "Notification updated (${NOTIFICATION_ID})."
+        if [[ "${NOTIFY_SERVICE}" == "persistent_notification.create" ]]; then
+            bashio::log.info "Notification updated (${NOTIFICATION_ID})."
+        else
+            bashio::log.info "Notification sent (${NOTIFY_SERVICE})."
+        fi
     else
-        bashio::log.error "Failed to send Home Assistant notification."
+        bashio::log.error "Failed to send Home Assistant notification (${NOTIFY_SERVICE})."
     fi
 }
 
 dismiss_notification() {
     local payload
+
+    if ! validate_notify_service; then
+        return 0
+    fi
+
+    if [[ "${NOTIFY_SERVICE}" != "persistent_notification.create" ]]; then
+        bashio::log.info "Notification service '${NOTIFY_SERVICE}' is not persistent_notification.create; cannot dismiss, sending nothing."
+        return 0
+    fi
 
     if ! payload=$(jq -n --arg id "${NOTIFICATION_ID}" '{notification_id: $id}'); then
         bashio::log.error "Failed to build dismiss payload."

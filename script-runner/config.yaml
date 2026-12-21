@@ -1,5 +1,5 @@
 name: Script Runner
-version: 1.1.0
+version: 1.2.0
 slug: script_runner
 description: Run a user-defined script once on startup and send its output as a Home Assistant notification
 arch:
@@ -15,7 +15,11 @@ options:
   script: run.sh
   timeout: 60
   title: Script Runner
+  notify_service: persistent_notification.create
+  notify_data: ""
 schema:
   script: str
   timeout: int(1,)
   title: str
+  notify_service: str
+  notify_data: str

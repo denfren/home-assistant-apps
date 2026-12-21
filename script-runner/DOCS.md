@@ -1,6 +1,8 @@
 # Script Runner
 
-Run a user-defined shell script once when the add-on starts and turn its standard output into a Home Assistant persistent notification. The add-on is one-shot: each start runs the script exactly once, then the container stops cleanly. Use a Home Assistant automation to trigger it on a schedule.
+Run a user-defined shell script once when the add-on starts and turn its standard output into a Home Assistant notification. The add-on is one-shot: each start runs the script exactly once, then the container stops cleanly. Use a Home Assistant automation to trigger it on a schedule.
+
+By default the output is sent as a persistent notification. You can instead point `notify_service` at another Home Assistant notification service, for example a mobile app notify service, to notify devices directly.
 
 ## Usage
 
@@ -15,14 +17,23 @@ Example `run.sh`:
 
 ```bash
 #!/bin/bash
-cat <<'EOF'
+cat <<'SCRIPT'
 Backup finished
 
 All 3 snapshots uploaded successfully.
-EOF
+SCRIPT
 ```
 
-This creates or updates the `script_runner` notification with title `Backup finished` and body `All 3 snapshots uploaded successfully.`. Running a script that produces no stdout removes the notification.
+With the default `notify_service` (`persistent_notification.create`), this creates or updates the `script_runner` notification with title `Backup finished` and body `All 3 snapshots uploaded successfully.`. Running a script that produces no stdout removes that notification.
+
+To notify a mobile device instead, set `notify_service` to the device's notify service and optionally provide `notify_data`:
+
+```yaml
+notify_service: notify.mobile_app_phone
+notify_data: '{"url": "/lovelace/0", "clickAction": "/lovelace/0"}'
+```
+
+Mobile push notifications do not render Markdown links as clickable links. Use `notify_data` with the mobile app's `url`/`clickAction` fields if you want tapping the notification to open a page.
 
 ## Options
 
@@ -31,6 +42,8 @@ This creates or updates the `script_runner` notification with title `Backup fini
 | `script` | string | `run.sh` | Script file under `/config` to run. Path traversal outside `/config` is rejected. |
 | `timeout` | integer (seconds) | `60` | Maximum runtime for the single run. A timed-out run is killed and logged. |
 | `title` | string | `Script Runner` | Fallback notification title, used when the first stdout line is blank. |
+| `notify_service` | string | `persistent_notification.create` | Home Assistant service to call, in `<domain>.<service>` form using letters, digits or underscores. An invalid value is logged and the notification is skipped. |
+| `notify_data` | string | `""` | Optional JSON object merged as the `data` field for non-persistent services, useful for mobile fields such as `url` or `clickAction`. Ignored for `persistent_notification.create`. Invalid JSON or non-object values are logged and ignored. |
 
 ## Running on a schedule
 
@@ -53,8 +66,6 @@ Starting the add-on manually from the Home Assistant interface triggers a single
 ## Output and notification contract
 
 - Standard output is captured after the script finishes.
-- A single persistent notification with the fixed ID `script_runner` is used. Each run updates that same notification rather than creating a new one.
-- If stdout is empty after trimming whitespace, the `script_runner` notification is removed (dismissed) if it exists.
 - If stdout is non-empty, it uses a git-commit-style format:
   - The first line is the notification title (leading and trailing whitespace trimmed).
   - The remaining lines are the message body. An optional blank line between title and body is ignored, and leading/trailing whitespace is trimmed from the body.
@@ -63,6 +74,22 @@ Starting the add-on manually from the Home Assistant interface triggers a single
 - The message body is capped at 4000 characters. If longer, only the first 4000 characters are kept and a truncation note is appended.
 - Notification errors are logged in the add-on log.
 - Start and exit status messages, as well as the script's stderr, are written to the add-on log.
+
+### Persistent notification mode
+
+When `notify_service` is `persistent_notification.create` (the default):
+
+- Standard output is sent to `persistent_notification/create` with the fixed `notification_id` `script_runner`, so each run updates the same notification rather than creating a new one.
+- If stdout is empty after trimming whitespace, the `script_runner` notification is removed (dismissed) if it exists.
+- `notify_data` is ignored in this mode.
+
+### Other notification services
+
+For any other valid `notify_service` (for example `notify.mobile_app_phone` or `notify.notify`):
+
+- Standard output is sent to `http://supervisor/core/api/services/<domain>/<service>` as `{title, message}` with no `notification_id`.
+- If `notify_data` is set to a valid JSON object, it is included as the `data` field: `{title, message, data: {...}}`. The `title` and `message` fields cannot be overwritten by `notify_data`.
+- If stdout is empty after trimming whitespace, nothing is sent and the add-on logs that non-persistent notification services cannot be dismissed.
 
 The add-on calls the Home Assistant core API through the Supervisor proxy using `SUPERVISOR_TOKEN`. No additional Home Assistant configuration is required.
 
@@ -74,7 +101,7 @@ Verify the file exists in `/addon_configs/<hash>_script_runner/` on the Home Ass
 
 ### No notification appears
 
-Check the add-on log. The script must write non-whitespace output to stdout; output written to stderr only is logged but does not trigger a notification. Note that a run with empty stdout dismisses the existing `script_runner` notification.
+Check the add-on log. The script must write non-whitespace output to stdout; output written to stderr only is logged but does not trigger a notification. Note that a run with empty stdout dismisses the existing `script_runner` notification in persistent notification mode, and sends nothing in other modes. Also verify `notify_service` is a valid `<domain>.<service>` name and that `notify_data`, if set, is a JSON object.
 
 ### Script timed out
 

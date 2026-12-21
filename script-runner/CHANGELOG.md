@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Add `notify_service` option (default `persistent_notification.create`) to send notifications to other Home Assistant services, such as mobile app notification services
+- Non-persistent services receive `{title, message}` without a `notification_id`; empty stdout sends nothing because those notifications cannot be dismissed
+- Add optional `notify_data` JSON object option, merged as the `data` field for non-persistent services (ignored for `persistent_notification.create`)
+- Validate `notify_service` against `<domain>.<service>` and `notify_data` as a JSON object, logging an error and skipping or ignoring invalid values safely
+
 ## 1.1.0
 
 - Use a fixed persistent notification ID (`script_runner`) so runs update one notification
