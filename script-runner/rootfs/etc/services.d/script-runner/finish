@@ -1,0 +1,4 @@
+#!/bin/sh
+# Exit 125 marks a permanent s6 failure, preventing s6-supervise from restarting
+# this one-shot service. The container is shut down separately by the run script.
+exit 125

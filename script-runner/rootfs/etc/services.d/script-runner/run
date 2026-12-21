@@ -1,0 +1,162 @@
+#!/command/with-contenv bashio
+
+SCRIPT_OPTION=$(bashio::config 'script' 'run.sh')
+TIMEOUT=$(bashio::config 'timeout' '60')
+TITLE=$(bashio::config 'title' 'Script Runner')
+
+MAX_MESSAGE_LENGTH=4000
+OUTPUT_FILE=""
+SHUTDOWN_REQUESTED=0
+
+cleanup() {
+    local exit_code=$?
+    if [[ -n "${OUTPUT_FILE}" && -f "${OUTPUT_FILE}" ]]; then
+        rm -f "${OUTPUT_FILE}"
+    fi
+    if [[ "${SHUTDOWN_REQUESTED}" -eq 0 ]]; then
+        shutdown_container "exit (${exit_code})"
+    fi
+}
+trap cleanup EXIT
+
+shutdown_container() {
+    local reason="${1:-run complete}"
+    if [[ "${SHUTDOWN_REQUESTED}" -eq 1 ]]; then
+        return 0
+    fi
+    SHUTDOWN_REQUESTED=1
+    bashio::log.info "Stopping add-on (${reason})."
+
+    # Allow the s6 startup transition to finish before requesting container shutdown.
+    sleep 2
+
+    if [[ -x /run/s6/basedir/bin/halt ]]; then
+        /run/s6/basedir/bin/halt
+    elif command -v s6-svscanctl >/dev/null 2>&1 && [[ -d /run/service ]]; then
+        s6-svscanctl -t /run/service
+    else
+        bashio::log.warning "Could not locate s6 shutdown command; exiting service."
+        return 1
+    fi
+}
+
+resolve_script() {
+    local raw="$1"
+    local candidate
+    local resolved
+
+    if [[ -z "${raw}" ]]; then
+        bashio::log.error "Script option is empty."
+        return 1
+    fi
+
+    if [[ "${raw}" == /* ]]; then
+        candidate="${raw}"
+    else
+        candidate="/config/${raw}"
+    fi
+
+    # Reject path traversal components before resolving anything.
+    local IFS='/'
+    local part
+    for part in ${candidate}; do
+        if [[ "${part}" == ".." ]]; then
+            bashio::log.error "Script path must not contain '..': ${raw}"
+            return 1
+        fi
+    done
+
+    if [[ "${candidate}" != "/config/"* ]]; then
+        bashio::log.error "Script path must be inside /config: ${raw}"
+        return 1
+    fi
+
+    if [[ -e "${candidate}" ]]; then
+        resolved=$(readlink -f "${candidate}" 2>/dev/null || true)
+        if [[ -z "${resolved}" || "${resolved}" != "/config/"* ]]; then
+            bashio::log.error "Script path resolves outside /config: ${raw}"
+            return 1
+        fi
+        candidate="${resolved}"
+    fi
+
+    printf '%s' "${candidate}"
+}
+
+if ! SCRIPT_FILE=$(resolve_script "${SCRIPT_OPTION}"); then
+    bashio::log.error "Invalid script configuration. Exiting."
+    shutdown_container "invalid configuration" || true
+    exit 1
+fi
+
+run_script() {
+    if [[ ! -f "${SCRIPT_FILE}" ]]; then
+        bashio::log.warning "Script not found at ${SCRIPT_FILE}; skipping run."
+        return 0
+    fi
+
+    OUTPUT_FILE=$(mktemp)
+    bashio::log.info "Running script: ${SCRIPT_FILE}"
+
+    local status
+    if timeout -k 5 "${TIMEOUT}s" bash "${SCRIPT_FILE}" >"${OUTPUT_FILE}"; then
+        status=0
+    else
+        status=$?
+    fi
+
+    if [[ ${status} -eq 124 || ${status} -eq 137 || ${status} -eq 143 ]]; then
+        bashio::log.warning "Script timed out after ${TIMEOUT}s and was killed."
+    elif [[ ${status} -ne 0 ]]; then
+        bashio::log.warning "Script exited with status ${status}."
+    else
+        bashio::log.info "Script exited with status 0."
+    fi
+
+    local output
+    output=$(cat "${OUTPUT_FILE}")
+    rm -f "${OUTPUT_FILE}"
+    OUTPUT_FILE=""
+
+    # Trim whitespace only at the overall start and end of the output.
+    local trimmed="${output#"${output%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+
+    if [[ -z "${trimmed}" ]]; then
+        bashio::log.info "Script produced no stdout; no notification sent."
+        return 0
+    fi
+
+    if (( ${#trimmed} > MAX_MESSAGE_LENGTH )); then
+        trimmed="${trimmed:0:MAX_MESSAGE_LENGTH}"$'\n\n'"... (truncated to ${MAX_MESSAGE_LENGTH} characters)"
+    fi
+
+    send_notification "${trimmed}"
+}
+
+send_notification() {
+    local message="$1"
+    local payload
+
+    if ! payload=$(jq -n --arg title "${TITLE}" --arg message "${message}" \
+        '{title: $title, message: $message}'); then
+        bashio::log.error "Failed to build notification payload."
+        return 0
+    fi
+
+    if curl -fsS --max-time 15 -X POST \
+        "http://supervisor/core/api/services/persistent_notification/create" \
+        -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
+        -H "Content-Type: application/json" \
+        -d "${payload}" >/dev/null; then
+        bashio::log.info "Notification sent."
+    else
+        bashio::log.error "Failed to send Home Assistant notification."
+    fi
+}
+
+bashio::log.info "Script Runner started (script=${SCRIPT_FILE}, timeout=${TIMEOUT}s)."
+
+run_script
+
+shutdown_container "run complete"

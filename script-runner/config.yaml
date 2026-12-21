@@ -1,0 +1,21 @@
+name: Script Runner
+version: 1.0.0
+slug: script_runner
+description: Run a user-defined script once on startup and send its output as a Home Assistant notification
+arch:
+  - aarch64
+  - amd64
+  - armv7
+init: false
+boot: manual
+homeassistant_api: true
+map:
+  - addon_config:rw
+options:
+  script: run.sh
+  timeout: 60
+  title: Script Runner
+schema:
+  script: str
+  timeout: int(1,)
+  title: str
