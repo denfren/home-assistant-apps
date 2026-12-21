@@ -4,6 +4,7 @@ SCRIPT_OPTION=$(bashio::config 'script' 'run.sh')
 TIMEOUT=$(bashio::config 'timeout' '60')
 TITLE=$(bashio::config 'title' 'Script Runner')
 
+NOTIFICATION_ID="script_runner"
 MAX_MESSAGE_LENGTH=4000
 OUTPUT_FILE=""
 SHUTDOWN_REQUESTED=0
@@ -123,23 +124,48 @@ run_script() {
     trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
 
     if [[ -z "${trimmed}" ]]; then
-        bashio::log.info "Script produced no stdout; no notification sent."
+        bashio::log.info "Script produced no stdout; removing notification."
+        dismiss_notification
         return 0
     fi
 
-    if (( ${#trimmed} > MAX_MESSAGE_LENGTH )); then
-        trimmed="${trimmed:0:MAX_MESSAGE_LENGTH}"$'\n\n'"... (truncated to ${MAX_MESSAGE_LENGTH} characters)"
+    # Git-commit style: first line is the title, the remainder (after any
+    # optional blank line) is the message body.
+    local title body first_line remainder
+    if [[ "${output}" == *$'\n'* ]]; then
+        first_line="${output%%$'\n'*}"
+        remainder="${output#*$'\n'}"
+    else
+        first_line="${output}"
+        remainder=""
     fi
 
-    send_notification "${trimmed}"
+    title="${first_line#"${first_line%%[![:space:]]*}"}"
+    title="${title%"${title##*[![:space:]]}"}"
+    body="${remainder#"${remainder%%[![:space:]]*}"}"
+    body="${body%"${body##*[![:space:]]}"}"
+
+    # If the first line is blank, fall back to the configured title and use
+    # the entire output as the body.
+    if [[ -z "${title}" ]]; then
+        title="${TITLE}"
+        body="${trimmed}"
+    fi
+
+    if (( ${#body} > MAX_MESSAGE_LENGTH )); then
+        body="${body:0:MAX_MESSAGE_LENGTH}"$'\n\n'"... (truncated to ${MAX_MESSAGE_LENGTH} characters)"
+    fi
+
+    send_notification "${title}" "${body}"
 }
 
 send_notification() {
-    local message="$1"
+    local title="$1"
+    local message="$2"
     local payload
 
-    if ! payload=$(jq -n --arg title "${TITLE}" --arg message "${message}" \
-        '{title: $title, message: $message}'); then
+    if ! payload=$(jq -n --arg id "${NOTIFICATION_ID}" --arg title "${title}" --arg message "${message}" \
+        '{notification_id: $id, title: $title, message: $message}'); then
         bashio::log.error "Failed to build notification payload."
         return 0
     fi
@@ -149,9 +175,28 @@ send_notification() {
         -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
         -H "Content-Type: application/json" \
         -d "${payload}" >/dev/null; then
-        bashio::log.info "Notification sent."
+        bashio::log.info "Notification updated (${NOTIFICATION_ID})."
     else
         bashio::log.error "Failed to send Home Assistant notification."
+    fi
+}
+
+dismiss_notification() {
+    local payload
+
+    if ! payload=$(jq -n --arg id "${NOTIFICATION_ID}" '{notification_id: $id}'); then
+        bashio::log.error "Failed to build dismiss payload."
+        return 0
+    fi
+
+    if curl -fsS --max-time 15 -X POST \
+        "http://supervisor/core/api/services/persistent_notification/dismiss" \
+        -H "Authorization: Bearer ${SUPERVISOR_TOKEN:-}" \
+        -H "Content-Type: application/json" \
+        -d "${payload}" >/dev/null; then
+        bashio::log.info "Notification removed (${NOTIFICATION_ID})."
+    else
+        bashio::log.error "Failed to remove Home Assistant notification."
     fi
 }
 

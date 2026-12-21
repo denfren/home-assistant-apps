@@ -1,5 +1,5 @@
 name: Script Runner
-version: 1.0.0
+version: 1.1.0
 slug: script_runner
 description: Run a user-defined script once on startup and send its output as a Home Assistant notification
 arch:

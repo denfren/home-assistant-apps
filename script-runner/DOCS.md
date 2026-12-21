@@ -15,8 +15,14 @@ Example `run.sh`:
 
 ```bash
 #!/bin/bash
-echo "hello"
+cat <<'EOF'
+Backup finished
+
+All 3 snapshots uploaded successfully.
+EOF
 ```
+
+This creates or updates the `script_runner` notification with title `Backup finished` and body `All 3 snapshots uploaded successfully.`. Running a script that produces no stdout removes the notification.
 
 ## Options
 
@@ -24,7 +30,7 @@ echo "hello"
 | --- | --- | --- | --- |
 | `script` | string | `run.sh` | Script file under `/config` to run. Path traversal outside `/config` is rejected. |
 | `timeout` | integer (seconds) | `60` | Maximum runtime for the single run. A timed-out run is killed and logged. |
-| `title` | string | `Script Runner` | Notification title. |
+| `title` | string | `Script Runner` | Fallback notification title, used when the first stdout line is blank. |
 
 ## Running on a schedule
 
@@ -47,9 +53,14 @@ Starting the add-on manually from the Home Assistant interface triggers a single
 ## Output and notification contract
 
 - Standard output is captured after the script finishes.
-- If stdout is empty after trimming whitespace, no notification is sent.
-- If stdout is non-empty after trimming whitespace, it is sent as the message of a Home Assistant persistent notification using the configured `title`.
-- The message is capped at 4000 characters. If stdout is longer, only the first 4000 characters are kept and a truncation note is appended.
+- A single persistent notification with the fixed ID `script_runner` is used. Each run updates that same notification rather than creating a new one.
+- If stdout is empty after trimming whitespace, the `script_runner` notification is removed (dismissed) if it exists.
+- If stdout is non-empty, it uses a git-commit-style format:
+  - The first line is the notification title (leading and trailing whitespace trimmed).
+  - The remaining lines are the message body. An optional blank line between title and body is ignored, and leading/trailing whitespace is trimmed from the body.
+  - If the first line is blank, the configured `title` option is used and the whole output becomes the body.
+  - If there is no body, the notification is created with an empty message.
+- The message body is capped at 4000 characters. If longer, only the first 4000 characters are kept and a truncation note is appended.
 - Notification errors are logged in the add-on log.
 - Start and exit status messages, as well as the script's stderr, are written to the add-on log.
 
@@ -63,7 +74,7 @@ Verify the file exists in `/addon_configs/<hash>_script_runner/` on the Home Ass
 
 ### No notification appears
 
-Check the add-on log. The script must write non-whitespace output to stdout; output written to stderr only is logged but does not trigger a notification.
+Check the add-on log. The script must write non-whitespace output to stdout; output written to stderr only is logged but does not trigger a notification. Note that a run with empty stdout dismisses the existing `script_runner` notification.
 
 ### Script timed out
 
