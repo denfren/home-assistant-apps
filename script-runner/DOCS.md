@@ -24,7 +24,7 @@ All 3 snapshots uploaded successfully.
 SCRIPT
 ```
 
-With the default `notify_service` (`persistent_notification.create`), this creates or updates the `script_runner` notification with title `Backup finished` and body `All 3 snapshots uploaded successfully.`. Running a script that produces no stdout removes that notification.
+With the default `notify_service` (`persistent_notification.create`), this creates or updates the `script_runner` notification with title `Backup finished` and body `All 3 snapshots uploaded successfully.`. Running a script that succeeds with no stdout removes that notification; a failed run with no stdout keeps the existing notification.
 
 To notify a mobile device instead, set `notify_service` to the device's notify service and optionally provide `notify_data`:
 
@@ -71,6 +71,9 @@ Starting the add-on manually from the Home Assistant interface triggers a single
   - The remaining lines are the message body. An optional blank line between title and body is ignored, and leading/trailing whitespace is trimmed from the body.
   - If the first line is blank, the configured `title` option is used and the whole output becomes the body.
   - If there is no body, the notification is created with an empty message.
+- Non-empty stdout is sent or used to update the notification even if the script exits non-zero or is killed by the timeout. The run's exit status is still logged.
+- If stdout is empty after trimming whitespace and the script exited with status 0, the notification is dismissed in persistent mode (or nothing is sent for other services), as described below.
+- If stdout is empty after trimming whitespace and the script exited non-zero or timed out, a warning is logged and the existing notification is kept: nothing is dismissed and nothing is sent, for any `notify_service`.
 - The message body is capped at 4000 characters. If longer, only the first 4000 characters are kept and a truncation note is appended.
 - Notification errors are logged in the add-on log.
 - Start and exit status messages, as well as the script's stderr, are written to the add-on log.
@@ -80,7 +83,8 @@ Starting the add-on manually from the Home Assistant interface triggers a single
 When `notify_service` is `persistent_notification.create` (the default):
 
 - Standard output is sent to `persistent_notification/create` with the fixed `notification_id` `script_runner`, so each run updates the same notification rather than creating a new one.
-- If stdout is empty after trimming whitespace, the `script_runner` notification is removed (dismissed) if it exists.
+- If stdout is empty after trimming whitespace and the script succeeded (exit status 0), the `script_runner` notification is removed (dismissed) if it exists.
+- If stdout is empty and the script failed or timed out, the existing `script_runner` notification is left untouched and a warning is logged.
 - `notify_data` is ignored in this mode.
 
 ### Other notification services
@@ -89,7 +93,8 @@ For any other valid `notify_service` (for example `notify.mobile_app_phone` or `
 
 - Standard output is sent to `http://supervisor/core/api/services/<domain>/<service>` as `{title, message}` with no `notification_id`.
 - If `notify_data` is set to a valid JSON object, it is included as the `data` field: `{title, message, data: {...}}`. The `title` and `message` fields cannot be overwritten by `notify_data`.
-- If stdout is empty after trimming whitespace, nothing is sent and the add-on logs that non-persistent notification services cannot be dismissed.
+- If stdout is empty after trimming whitespace and the script succeeded (exit status 0), nothing is sent and the add-on logs that non-persistent notification services cannot be dismissed.
+- If stdout is empty and the script failed or timed out, nothing is sent and a warning is logged; existing notifications are left untouched.
 
 The add-on calls the Home Assistant core API through the Supervisor proxy using `SUPERVISOR_TOKEN`. No additional Home Assistant configuration is required.
 
@@ -101,7 +106,7 @@ Verify the file exists in `/addon_configs/<hash>_script_runner/` on the Home Ass
 
 ### No notification appears
 
-Check the add-on log. The script must write non-whitespace output to stdout; output written to stderr only is logged but does not trigger a notification. Note that a run with empty stdout dismisses the existing `script_runner` notification in persistent notification mode, and sends nothing in other modes. Also verify `notify_service` is a valid `<domain>.<service>` name and that `notify_data`, if set, is a JSON object.
+Check the add-on log. The script must write non-whitespace output to stdout; output written to stderr only is logged but does not trigger a notification. Note that a successful run with empty stdout dismisses the existing `script_runner` notification in persistent notification mode, and sends nothing in other modes; a failed or timed-out run with empty stdout keeps the existing notification and sends nothing. Also verify `notify_service` is a valid `<domain>.<service>` name and that `notify_data`, if set, is a JSON object.
 
 ### Script timed out
 

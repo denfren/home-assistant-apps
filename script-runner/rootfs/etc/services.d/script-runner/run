@@ -145,6 +145,10 @@ run_script() {
 
     if [[ -z "${trimmed}" ]]; then
         bashio::log.info "Script produced no stdout."
+        if [[ ${status} -ne 0 ]]; then
+            bashio::log.warning "Script failed (status ${status}) with no stdout; keeping existing notification and not sending anything."
+            return 0
+        fi
         dismiss_notification
         return 0
     fi
